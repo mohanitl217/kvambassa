@@ -1,0 +1,693 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <base target="_top">
+  <meta charset="utf-8">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            brand: { 50:'#eef4ff',100:'#d9e6ff',200:'#bcd2ff',300:'#8eb4ff',400:'#598bff',500:'#3563eb',600:'#2348d6',700:'#1d39ad',800:'#1d3389',900:'#1e306e' },
+            saffron: '#ff9933'
+          },
+          fontFamily: { sans: ['Inter','system-ui','sans-serif'] }
+        }
+      }
+    };
+  </script>
+  <style>
+    body { font-family: Inter, system-ui, sans-serif; }
+    *::-webkit-scrollbar { width: 8px; height: 8px; }
+    *::-webkit-scrollbar-thumb { background:#cbd5e1; border-radius:9999px; }
+    @keyframes shimmer { 100% { transform: translateX(100%); } }
+    .shimmer::after { content:''; position:absolute; inset:0; transform:translateX(-100%);
+      background:linear-gradient(90deg,transparent,rgba(255,255,255,.6),transparent); animation:shimmer 1.5s infinite; }
+    @keyframes fadeIn { from{opacity:0; transform:translateY(6px);} to{opacity:1; transform:none;} }
+    .fade-in { animation: fadeIn .35s ease-out both; }
+    .btn { display:inline-flex; align-items:center; justify-content:center; gap:.5rem; border-radius:.75rem;
+      padding:.625rem 1rem; font-size:.875rem; font-weight:600; transition:.15s; cursor:pointer; }
+    .btn:active { transform:scale(.98); }
+    .btn[disabled] { opacity:.6; cursor:not-allowed; }
+    .btn-primary { background:#2348d6; color:#fff; } .btn-primary:hover { background:#1d39ad; }
+    .btn-ghost { background:#fff; color:#334155; box-shadow:inset 0 0 0 1px #e2e8f0; } .btn-ghost:hover { background:#f8fafc; }
+    .btn-danger { background:#e11d48; color:#fff; } .btn-danger:hover { background:#be123c; }
+    .input { width:100%; border:1px solid #e2e8f0; border-radius:.75rem; padding:.625rem .875rem; font-size:.875rem; outline:none; }
+    .input:focus { border-color:#598bff; box-shadow:0 0 0 3px #d9e6ff; }
+    .spin { animation: spin 1s linear infinite; } @keyframes spin { to { transform: rotate(360deg); } }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-800">
+  <div id="app"></div>
+
+<script>
+// ============================================================
+// google.script.run -> Promise wrapper
+// ============================================================
+function gs(fn) {
+  var args = Array.prototype.slice.call(arguments, 1);
+  return new Promise(function (resolve, reject) {
+    google.script.run
+      .withSuccessHandler(resolve)
+      .withFailureHandler(function (err) { reject(new Error(err && err.message ? err.message : 'Request failed')); })
+      [fn].apply(google.script.run, args);
+  });
+}
+
+// ============================================================
+// State
+// ============================================================
+var State = {
+  token: localStorage.getItem('kv_token') || null,
+  user: null,
+  trail: [],          // [{id,name}]
+  data: { folders: [], media: [] },
+  loading: false,
+  view: 'browse'      // 'browse' | 'admin'
+};
+
+var LEVELS = ['occasion','year','sub-folder','folder'];
+function nextLevel() { return LEVELS[Math.min(State.trail.length, LEVELS.length - 1)]; }
+function currentFolderId() { return State.trail.length ? State.trail[State.trail.length - 1].id : 'root'; }
+
+function thumbUrl(id) { return 'https://drive.google.com/thumbnail?id=' + id + '&sz=w800'; }
+function previewUrl(id) { return 'https://drive.google.com/file/d/' + id + '/preview'; }
+function downloadUrl(id) { return 'https://drive.google.com/uc?export=download&id=' + id; }
+function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+  return { '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]; }); }
+function humanSize(b) { if(!b) return ''; var u=['B','KB','MB','GB'],i=0,n=b; while(n>=1024&&i<3){n/=1024;i++;} return n.toFixed(n<10&&i>0?1:0)+' '+u[i]; }
+
+var $app = document.getElementById('app');
+
+// ============================================================
+// Boot
+// ============================================================
+(function boot() {
+  if (!State.token) return renderLogin();
+  renderLoader();
+  gs('apiMe', State.token)
+    .then(function (res) { State.user = res.user; renderApp(); })
+    .catch(function () { logout(); });
+})();
+
+function logout() {
+  State.token = null; State.user = null; State.trail = [];
+  localStorage.removeItem('kv_token');
+  renderLogin();
+}
+
+function renderLoader() {
+  $app.innerHTML = '<div class="flex h-screen items-center justify-center">' + svgSpin('h-8 w-8 text-brand-600') + '</div>';
+}
+
+// ============================================================
+// SVG icons
+// ============================================================
+function svg(p, body) { return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="'+p+'">'+body+'</svg>'; }
+function svgFolder(p){return svg(p,'<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>');}
+function svgImage(p){return svg(p,'<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="9" r="1.6"/><path d="M21 16l-5-5L5 20"/>');}
+function svgVideo(p){return svg(p,'<rect x="3" y="6" width="13" height="12" rx="2"/><path d="M16 10l5-3v10l-5-3z"/>');}
+function svgPlay(p){return '<svg viewBox="0 0 24 24" fill="currentColor" class="'+p+'"><path d="M8 5v14l11-7z"/></svg>';}
+function svgUpload(p){return svg(p,'<path d="M12 16V4"/><path d="M7 9l5-5 5 5"/><path d="M5 20h14"/>');}
+function svgPlus(p){return svg(p,'<path d="M12 5v14M5 12h14"/>');}
+function svgClose(p){return svg(p,'<path d="M6 6l12 12M18 6L6 18"/>');}
+function svgHome(p){return svg(p,'<path d="M3 11l9-7 9 7"/><path d="M5 10v10h14V10"/>');}
+function svgChevron(p){return svg(p,'<path d="M9 6l6 6-6 6"/>');}
+function svgTrash(p){return svg(p,'<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>');}
+function svgUsers(p){return svg(p,'<circle cx="9" cy="8" r="3"/><path d="M3 20c0-3 3-5 6-5s6 2 6 5"/><path d="M16 5a3 3 0 0 1 0 6M21 20c0-2.5-1.7-4.2-4-4.8"/>');}
+function svgLogout(p){return svg(p,'<path d="M9 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h3"/><path d="M16 17l5-5-5-5M21 12H9"/>');}
+function svgDownload(p){return svg(p,'<path d="M12 4v12"/><path d="M7 11l5 5 5-5"/><path d="M5 20h14"/>');}
+function svgSpin(p){return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" class="spin '+p+'"><path d="M21 12a9 9 0 1 1-6.2-8.6"/></svg>';}
+
+var LOGO = '<svg viewBox="0 0 24 24" class="h-5 w-5" fill="none"><path d="M4 17l5-6 3 3.5L15 11l5 6z" stroke="#ff9933" stroke-width="2" stroke-linejoin="round"/><circle cx="8" cy="8" r="2" fill="#fff"/></svg>';
+
+// ============================================================
+// Login / Register
+// ============================================================
+function renderLogin() {
+  $app.innerHTML =
+  '<div class="relative flex min-h-screen items-center justify-center p-4 overflow-hidden">'
+  + '<div class="pointer-events-none absolute -left-24 -top-24 h-96 w-96 rounded-full bg-brand-200/50 blur-3xl"></div>'
+  + '<div class="pointer-events-none absolute -bottom-24 -right-24 h-96 w-96 rounded-full bg-amber-200/40 blur-3xl"></div>'
+  + '<div class="w-full max-w-md fade-in">'
+    + '<div class="mb-6 text-center">'
+      + '<div class="mx-auto mb-3 grid h-14 w-14 place-items-center rounded-2xl bg-brand-700 shadow-lg">'+LOGO.replace('h-5 w-5','h-8 w-8')+'</div>'
+      + '<h1 class="text-2xl font-extrabold text-slate-900">Kendriya Vidyalaya Ambassa</h1>'
+      + '<p class="mt-1 text-sm text-slate-500">Photo &amp; Video Gallery</p>'
+    + '</div>'
+    + '<div class="rounded-2xl bg-white p-6 shadow-sm ring-1 ring-slate-100 sm:p-7">'
+      + '<div class="mb-5 grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1">'
+        + '<button id="tab-login" class="rounded-lg py-2 text-sm font-semibold bg-white text-brand-700 shadow-sm">Sign In</button>'
+        + '<button id="tab-register" class="rounded-lg py-2 text-sm font-semibold text-slate-500">Register</button>'
+      + '</div>'
+      + '<form id="auth-form" class="space-y-3.5">'
+        + '<div id="name-field" class="hidden"><label class="mb-1 block text-xs font-semibold text-slate-600">Full name</label><input id="f-name" class="input" placeholder="Your name"></div>'
+        + '<div><label class="mb-1 block text-xs font-semibold text-slate-600">Email</label><input id="f-email" type="email" class="input" placeholder="you@example.com" required></div>'
+        + '<div><label class="mb-1 block text-xs font-semibold text-slate-600">Password</label><input id="f-pass" type="password" class="input" placeholder="\u2022\u2022\u2022\u2022\u2022\u2022" required></div>'
+        + '<div id="auth-error" class="hidden rounded-xl bg-rose-50 px-3.5 py-2.5 text-sm font-medium text-rose-700"></div>'
+        + '<button id="auth-submit" type="submit" class="btn btn-primary w-full" style="padding:.75rem;">Sign In</button>'
+      + '</form>'
+    + '</div>'
+    + '<p class="mt-5 text-center text-xs text-slate-400">A space to preserve and share our school memories.</p>'
+  + '</div></div>';
+
+  var mode = 'login';
+  function setMode(m) {
+    mode = m;
+    document.getElementById('tab-login').className = 'rounded-lg py-2 text-sm font-semibold ' + (m==='login'?'bg-white text-brand-700 shadow-sm':'text-slate-500');
+    document.getElementById('tab-register').className = 'rounded-lg py-2 text-sm font-semibold ' + (m==='register'?'bg-white text-brand-700 shadow-sm':'text-slate-500');
+    document.getElementById('name-field').className = m==='register' ? '' : 'hidden';
+    document.getElementById('auth-submit').textContent = m==='login' ? 'Sign In' : 'Create Account';
+    hideErr();
+  }
+  function hideErr(){ var e=document.getElementById('auth-error'); e.className='hidden'; }
+  function showErr(msg){ var e=document.getElementById('auth-error'); e.textContent=msg; e.className='rounded-xl bg-rose-50 px-3.5 py-2.5 text-sm font-medium text-rose-700'; }
+
+  document.getElementById('tab-login').onclick = function(){ setMode('login'); };
+  document.getElementById('tab-register').onclick = function(){ setMode('register'); };
+
+  document.getElementById('auth-form').onsubmit = function (e) {
+    e.preventDefault();
+    hideErr();
+    var btn = document.getElementById('auth-submit');
+    btn.disabled = true; btn.innerHTML = svgSpin('h-4 w-4') + (mode==='login'?'Signing in\u2026':'Creating\u2026');
+    var email = document.getElementById('f-email').value;
+    var pass = document.getElementById('f-pass').value;
+    var p = mode==='login'
+      ? gs('apiLogin', email, pass)
+      : gs('apiRegister', document.getElementById('f-name').value, email, pass);
+    p.then(function (res) {
+      State.token = res.token; State.user = res.user;
+      localStorage.setItem('kv_token', res.token);
+      State.trail = []; State.view = 'browse';
+      renderApp();
+    }).catch(function (err) {
+      showErr(err.message);
+      btn.disabled = false; btn.textContent = mode==='login'?'Sign In':'Create Account';
+    });
+  };
+}
+
+// ============================================================
+// App shell
+// ============================================================
+function renderApp() {
+  var isAdmin = State.user && State.user.role === 'admin';
+  var initial = (State.user.name || '?').slice(0,1).toUpperCase();
+  var nav =
+    '<header class="sticky top-0 z-30 border-b border-slate-200 bg-white/80 backdrop-blur">'
+    + '<div class="mx-auto flex max-w-7xl items-center gap-3 px-4 py-3 sm:px-6">'
+      + '<button id="nav-logo" class="flex items-center gap-2.5">'
+        + '<span class="grid h-9 w-9 place-items-center rounded-xl bg-brand-700 text-white">'+LOGO+'</span>'
+        + '<span class="leading-tight text-left"><span class="block text-sm font-extrabold text-slate-900">KV Ambassa</span>'
+        + '<span class="block text-[11px] font-medium text-slate-500">Photo &amp; Video Gallery</span></span>'
+      + '</button>'
+      + '<nav class="ml-auto flex items-center gap-1.5">'
+        + (State.view==='admin'
+            ? '<button id="nav-gallery" class="btn btn-ghost" style="padding:.5rem .75rem;">'+svgHome('h-4 w-4')+'<span class="hidden sm:inline">Gallery</span></button>'
+            : (isAdmin ? '<button id="nav-admin" class="btn btn-ghost" style="padding:.5rem .75rem;">'+svgUsers('h-4 w-4')+'<span class="hidden sm:inline">Admin</span></button>' : ''))
+        + '<div class="ml-1 hidden items-center gap-2 rounded-xl bg-slate-100 px-3 py-1.5 sm:flex">'
+          + '<span class="grid h-7 w-7 place-items-center rounded-full bg-brand-600 text-xs font-bold text-white">'+esc(initial)+'</span>'
+          + '<span class="text-xs font-semibold text-slate-700">'+esc(State.user.name)+'</span>'
+          + (isAdmin ? '<span class="rounded-md bg-saffron/20 px-1.5 py-0.5 text-[10px] font-bold uppercase text-amber-700">Admin</span>' : '')
+        + '</div>'
+        + '<button id="nav-logout" class="btn btn-ghost" style="padding:.5rem .75rem;" title="Sign out">'+svgLogout('h-4 w-4')+'<span class="hidden sm:inline">Logout</span></button>'
+      + '</nav>'
+    + '</div></header>';
+
+  $app.innerHTML = nav + '<main id="main" class="mx-auto max-w-7xl px-4 py-6 sm:px-6"></main>';
+
+  document.getElementById('nav-logo').onclick = function(){ State.view='browse'; State.trail=[]; renderApp(); loadFolder(); };
+  document.getElementById('nav-logout').onclick = logout;
+  if (document.getElementById('nav-admin')) document.getElementById('nav-admin').onclick = function(){ State.view='admin'; renderApp(); loadUsers(); };
+  if (document.getElementById('nav-gallery')) document.getElementById('nav-gallery').onclick = function(){ State.view='browse'; renderApp(); loadFolder(); };
+
+  if (State.view === 'admin') { renderAdmin(); }
+  else { renderBrowse(); loadFolder(); }
+}
+
+// ============================================================
+// Browse view
+// ============================================================
+function renderBrowse() {
+  var crumbs = '<button data-crumb="-1" class="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 font-semibold '
+    + (State.trail.length===0?'text-brand-700':'text-slate-600') + '">'+svgHome('h-4 w-4')+'Home</button>';
+  State.trail.forEach(function (f, i) {
+    crumbs += '<span class="flex items-center gap-1">'+svgChevron('h-3.5 w-3.5 text-slate-300')
+      + '<button data-crumb="'+i+'" class="max-w-[40vw] truncate rounded-lg px-2.5 py-1.5 font-semibold '
+      + (i===State.trail.length-1?'text-brand-700':'text-slate-600')+'">'+esc(f.name)+'</button></span>';
+  });
+
+  document.getElementById('main').innerHTML =
+    '<div class="mb-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">'
+      + '<nav class="flex flex-wrap items-center gap-1 text-sm">'+crumbs+'</nav>'
+      + '<div class="flex items-center gap-2">'
+        + '<button id="btn-newfolder" class="btn btn-ghost">'+svgPlus('h-4 w-4')+'<span>New '+nextLevel()+'</span></button>'
+        + '<button id="btn-upload" class="btn btn-primary">'+svgUpload('h-4 w-4')+'Upload</button>'
+      + '</div>'
+    + '</div>'
+    + '<div id="browse-body"></div>';
+
+  Array.prototype.forEach.call(document.querySelectorAll('[data-crumb]'), function (el) {
+    el.onclick = function () {
+      var i = parseInt(el.getAttribute('data-crumb'), 10);
+      State.trail = i < 0 ? [] : State.trail.slice(0, i + 1);
+      renderBrowse(); loadFolder();
+    };
+  });
+  document.getElementById('btn-newfolder').onclick = openNewFolder;
+  document.getElementById('btn-upload').onclick = openUpload;
+
+  renderBrowseBody();
+}
+
+function skeletonGrid() {
+  var cells = '';
+  for (var i = 0; i < 10; i++) cells += '<div class="shimmer relative overflow-hidden rounded-2xl bg-slate-100" style="aspect-ratio:1/1;"></div>';
+  return '<div class="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">'+cells+'</div>';
+}
+
+function renderBrowseBody() {
+  var body = document.getElementById('browse-body');
+  if (!body) return;
+  if (State.loading) { body.innerHTML = skeletonGrid(); return; }
+
+  var html = '';
+  if (State.data.folders.length) {
+    html += '<section class="mb-8"><h2 class="mb-3 text-xs font-bold uppercase tracking-wider text-slate-400">'
+      + (State.trail.length===0 ? 'Occasions' : 'Folders') + '</h2>'
+      + '<div class="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">';
+    State.data.folders.forEach(function (f, i) {
+      html += '<button data-folder="'+i+'" class="flex items-center gap-3 rounded-2xl bg-white p-3.5 text-left shadow-sm ring-1 ring-slate-100 transition hover:-translate-y-0.5 hover:shadow-md">'
+        + '<span class="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-brand-50 text-brand-600">'+svgFolder('h-6 w-6')+'</span>'
+        + '<span class="min-w-0"><span class="block truncate text-sm font-semibold text-slate-800">'+esc(f.name)+'</span>'
+        + '<span class="block text-xs text-slate-400">Open</span></span></button>';
+    });
+    html += '</div></section>';
+  }
+
+  if (State.data.media.length) {
+    html += '<section><h2 class="mb-3 text-xs font-bold uppercase tracking-wider text-slate-400">Photos &amp; Videos ('+State.data.media.length+')</h2>'
+      + '<div class="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">';
+    State.data.media.forEach(function (m, i) {
+      var isVid = (m.mimeType||'').indexOf('video/') === 0;
+      html += '<div data-media="'+i+'" class="group relative cursor-pointer overflow-hidden rounded-2xl bg-slate-100 ring-1 ring-slate-200/60 transition hover:shadow-md" style="aspect-ratio:1/1;">'
+        + '<img src="'+thumbUrl(m.id)+'" loading="lazy" alt="'+esc(m.name)+'" class="h-full w-full object-cover transition duration-500 group-hover:scale-105" onerror="this.style.display=\'none\';this.nextElementSibling.style.display=\'flex\';">'
+        + '<div class="h-full w-full items-center justify-center text-slate-300" style="display:none;">'+(isVid?svgVideo('h-10 w-10'):svgImage('h-10 w-10'))+'</div>'
+        + (isVid ? '<span class="absolute left-2 top-2 grid h-8 w-8 place-items-center rounded-full bg-black/55 text-white">'+svgPlay('h-4 w-4')+'</span>' : '')
+        + (State.user.role==='admin' ? '<button data-del="'+i+'" class="absolute right-2 top-2 grid h-8 w-8 place-items-center rounded-full bg-white/85 text-rose-600 opacity-0 shadow-sm transition hover:bg-white group-hover:opacity-100">'+svgTrash('h-4 w-4')+'</button>' : '')
+        + '<div class="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/60 to-transparent p-2.5 opacity-0 transition group-hover:opacity-100"><p class="truncate text-xs font-medium text-white">'+esc(m.name)+'</p></div>'
+        + '</div>';
+    });
+    html += '</div></section>';
+  }
+
+  if (!State.data.folders.length && !State.data.media.length) {
+    html = '<div class="flex flex-col items-center justify-center gap-3 rounded-2xl bg-white py-16 text-center shadow-sm ring-1 ring-slate-100">'
+      + '<span class="grid h-16 w-16 place-items-center rounded-2xl bg-slate-100 text-slate-400">'+svgImage('h-8 w-8')+'</span>'
+      + '<div><p class="text-sm font-semibold text-slate-700">Nothing here yet</p>'
+      + '<p class="mt-1 text-sm text-slate-400">Create a '+nextLevel()+' or upload photos and videos to get started.</p></div>'
+      + '<div class="mt-2 flex gap-2"><button id="empty-newfolder" class="btn btn-ghost">'+svgPlus('h-4 w-4')+' New '+nextLevel()+'</button>'
+      + '<button id="empty-upload" class="btn btn-primary">'+svgUpload('h-4 w-4')+' Upload</button></div></div>';
+  }
+
+  body.innerHTML = html;
+
+  Array.prototype.forEach.call(body.querySelectorAll('[data-folder]'), function (el) {
+    el.onclick = function () {
+      var f = State.data.folders[parseInt(el.getAttribute('data-folder'),10)];
+      State.trail.push({ id: f.id, name: f.name });
+      renderBrowse(); loadFolder();
+    };
+  });
+  Array.prototype.forEach.call(body.querySelectorAll('[data-media]'), function (el) {
+    el.onclick = function (e) {
+      if (e.target.closest('[data-del]')) return;
+      openViewer(parseInt(el.getAttribute('data-media'),10));
+    };
+  });
+  Array.prototype.forEach.call(body.querySelectorAll('[data-del]'), function (el) {
+    el.onclick = function (e) {
+      e.stopPropagation();
+      var m = State.data.media[parseInt(el.getAttribute('data-del'),10)];
+      if (!confirm('Delete "'+m.name+'"? It will be moved to Drive trash.')) return;
+      el.innerHTML = svgSpin('h-4 w-4');
+      gs('apiTrashFile', State.token, m.id).then(loadFolder).catch(function(err){ alert(err.message); renderBrowseBody(); });
+    };
+  });
+  if (document.getElementById('empty-newfolder')) document.getElementById('empty-newfolder').onclick = openNewFolder;
+  if (document.getElementById('empty-upload')) document.getElementById('empty-upload').onclick = openUpload;
+}
+
+function loadFolder() {
+  State.loading = true; renderBrowseBody();
+  gs('apiListFolder', State.token, currentFolderId())
+    .then(function (res) {
+      State.data = { folders: res.folders || [], media: res.media || [] };
+      State.loading = false; renderBrowseBody();
+    })
+    .catch(function (err) {
+      State.loading = false;
+      var body = document.getElementById('browse-body');
+      if (body) body.innerHTML = '<div class="rounded-xl bg-rose-50 px-4 py-3 text-sm font-medium text-rose-700">'+esc(err.message)+'</div>';
+    });
+}
+
+// ============================================================
+// Lightbox viewer (Drive preview iframe -> plays video & shows images)
+// ============================================================
+function openViewer(index) {
+  var overlay = document.createElement('div');
+  overlay.className = 'fixed inset-0 z-50 flex flex-col bg-black/90 fade-in';
+
+  function render() {
+    var m = State.data.media[index];
+    overlay.innerHTML =
+      '<div class="flex items-center gap-3 px-4 py-3 text-white">'
+        + '<p class="min-w-0 flex-1 truncate text-sm font-medium">'+esc(m.name)+'</p>'
+        + '<span class="hidden text-xs text-white/60 sm:block">'+(index+1)+' / '+State.data.media.length+'</span>'
+        + '<a href="'+downloadUrl(m.id)+'" target="_blank" class="grid h-10 w-10 place-items-center rounded-full bg-white/10 text-white hover:bg-white/20" title="Download">'+svgDownload('h-5 w-5')+'</a>'
+        + '<button id="v-close" class="grid h-10 w-10 place-items-center rounded-full bg-white/10 text-white hover:bg-white/20">'+svgClose('h-5 w-5')+'</button>'
+      + '</div>'
+      + '<div class="relative flex flex-1 items-center justify-center overflow-hidden p-2 sm:p-6">'
+        + (State.data.media.length>1 ? '<button id="v-prev" class="absolute left-2 z-10 grid h-11 w-11 place-items-center rounded-full bg-white/10 text-white hover:bg-white/20 sm:left-4">'+svgChevron('h-6 w-6 rotate-180')+'</button>' : '')
+        + '<iframe src="'+previewUrl(m.id)+'" class="h-full w-full max-w-4xl rounded-lg bg-black" allow="autoplay" frameborder="0"></iframe>'
+        + (State.data.media.length>1 ? '<button id="v-next" class="absolute right-2 z-10 grid h-11 w-11 place-items-center rounded-full bg-white/10 text-white hover:bg-white/20 sm:right-4">'+svgChevron('h-6 w-6')+'</button>' : '')
+      + '</div>';
+    overlay.querySelector('#v-close').onclick = close;
+    if (overlay.querySelector('#v-prev')) overlay.querySelector('#v-prev').onclick = function(){ index=(index-1+State.data.media.length)%State.data.media.length; render(); };
+    if (overlay.querySelector('#v-next')) overlay.querySelector('#v-next').onclick = function(){ index=(index+1)%State.data.media.length; render(); };
+  }
+  function close() { document.removeEventListener('keydown', onKey); overlay.remove(); }
+  function onKey(e) {
+    if (e.key==='Escape') close();
+    else if (e.key==='ArrowRight' && State.data.media.length>1) { index=(index+1)%State.data.media.length; render(); }
+    else if (e.key==='ArrowLeft' && State.data.media.length>1) { index=(index-1+State.data.media.length)%State.data.media.length; render(); }
+  }
+  document.addEventListener('keydown', onKey);
+  render();
+  document.body.appendChild(overlay);
+}
+
+// ============================================================
+// Modal helper
+// ============================================================
+function openModal(title, subtitle, bodyHtml) {
+  var overlay = document.createElement('div');
+  overlay.className = 'fixed inset-0 z-50 flex items-end justify-center bg-slate-900/50 fade-in sm:items-center sm:p-4';
+  overlay.innerHTML =
+    '<div class="w-full max-w-lg rounded-t-3xl bg-white shadow-2xl sm:rounded-3xl" id="modal-card">'
+      + '<div class="flex items-start gap-3 border-b border-slate-100 px-5 py-4">'
+        + '<div class="min-w-0 flex-1"><h3 class="text-base font-bold text-slate-900">'+esc(title)+'</h3>'
+        + (subtitle?'<p class="mt-0.5 truncate text-xs text-slate-500">'+esc(subtitle)+'</p>':'')+'</div>'
+        + '<button id="modal-close" class="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-slate-400 hover:bg-slate-100">'+svgClose('h-5 w-5')+'</button>'
+      + '</div><div class="px-5 py-5" id="modal-body">'+bodyHtml+'</div>'
+    + '</div>';
+  overlay.querySelector('#modal-card').onclick = function(e){ e.stopPropagation(); };
+  function close(){ overlay.remove(); }
+  overlay.onclick = close;
+  overlay.querySelector('#modal-close').onclick = close;
+  document.body.appendChild(overlay);
+  return { overlay: overlay, close: close, body: overlay.querySelector('#modal-body'), closeBtn: overlay.querySelector('#modal-close') };
+}
+
+// ============================================================
+// New folder
+// ============================================================
+function openNewFolder() {
+  var level = nextLevel();
+  var hint = { 'occasion':'Create a new occasion (e.g. "Annual Day", "Sports Meet").',
+               'year':'Create a year folder inside this occasion (e.g. "2025").',
+               'sub-folder':'Create a sub-folder (e.g. "Cultural", "Prize Distribution").',
+               'folder':'Create a sub-folder here.' }[level];
+  var m = openModal('New '+level, 'This creates a folder in Google Drive',
+    '<form id="nf-form" class="space-y-4">'
+    + '<div class="flex items-center gap-3 rounded-xl bg-brand-50 p-3 text-brand-700">'+svgFolder('h-6 w-6')+'<p class="text-xs">'+hint+'</p></div>'
+    + '<div><label class="mb-1 block text-xs font-semibold text-slate-600">'+level.charAt(0).toUpperCase()+level.slice(1)+' name</label>'
+    + '<input id="nf-name" class="input" placeholder="'+(level==='year'?'2025':'Enter '+level+' name')+'" required></div>'
+    + '<div id="nf-error" class="hidden rounded-xl bg-rose-50 px-3.5 py-2.5 text-sm font-medium text-rose-700"></div>'
+    + '<div class="flex justify-end gap-2"><button type="button" id="nf-cancel" class="btn btn-ghost">Cancel</button>'
+    + '<button type="submit" id="nf-submit" class="btn btn-primary">Create</button></div></form>');
+  m.body.querySelector('#nf-cancel').onclick = m.close;
+  m.body.querySelector('#nf-name').focus();
+  m.body.querySelector('#nf-form').onsubmit = function (e) {
+    e.preventDefault();
+    var name = m.body.querySelector('#nf-name').value.trim();
+    if (!name) return;
+    var btn = m.body.querySelector('#nf-submit'); btn.disabled = true; btn.innerHTML = svgSpin('h-4 w-4')+'Create';
+    gs('apiCreateFolder', State.token, name, currentFolderId())
+      .then(function () { m.close(); loadFolder(); })
+      .catch(function (err) {
+        var e2 = m.body.querySelector('#nf-error'); e2.textContent = err.message;
+        e2.className = 'rounded-xl bg-rose-50 px-3.5 py-2.5 text-sm font-medium text-rose-700';
+        btn.disabled = false; btn.textContent = 'Create';
+      });
+  };
+}
+
+// ============================================================
+// Upload (chunked, real progress)
+// ============================================================
+var CHUNK_SIZE = 1200000; // divisible by 3 so base64 chunks concatenate cleanly
+
+function openUpload() {
+  var loc = State.trail.map(function(t){return t.name;}).join(' / ') || 'Home';
+  var m = openModal('Upload photos & videos', 'Destination: ' + loc,
+    '<div id="up-root" class="space-y-4">'
+    + '<div id="up-drop" class="flex cursor-pointer flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-slate-200 bg-slate-50 px-4 py-8 text-center hover:bg-slate-100">'
+      + '<span class="grid h-12 w-12 place-items-center rounded-2xl bg-brand-100 text-brand-600">'+svgUpload('h-6 w-6')+'</span>'
+      + '<p class="text-sm font-semibold text-slate-700">Tap to choose, or drag &amp; drop</p>'
+      + '<p class="text-xs text-slate-400">Images and videos</p>'
+      + '<input id="up-input" type="file" accept="image/*,video/*" multiple hidden></div>'
+    + '<ul id="up-list" class="max-h-44 space-y-1.5 overflow-auto pr-1"></ul>'
+    + '<div id="up-progress" class="hidden space-y-2 rounded-2xl bg-brand-50 p-4">'
+      + '<div class="flex items-center justify-between text-xs font-semibold text-brand-700"><span id="up-status" class="flex items-center gap-1.5">'+svgSpin('h-4 w-4')+'Uploading\u2026</span><span id="up-pct">0%</span></div>'
+      + '<div class="h-2.5 w-full overflow-hidden rounded-full bg-brand-100"><div id="up-bar" class="h-full rounded-full" style="width:4%;background:linear-gradient(90deg,#3563eb,#2348d6);transition:width .3s ease;"></div></div></div>'
+    + '<div id="up-error" class="hidden rounded-xl bg-rose-50 px-3.5 py-2.5 text-sm font-medium text-rose-700"></div>'
+    + '<div class="flex justify-end gap-2"><button id="up-cancel" class="btn btn-ghost">Cancel</button>'
+    + '<button id="up-go" class="btn btn-primary" disabled>'+svgUpload('h-4 w-4')+'Upload</button></div></div>');
+
+  var files = [];
+  var drop = m.body.querySelector('#up-drop');
+  var input = m.body.querySelector('#up-input');
+  var list = m.body.querySelector('#up-list');
+  var go = m.body.querySelector('#up-go');
+
+  function refresh() {
+    list.innerHTML = files.map(function (f, i) {
+      var isVid = f.type.indexOf('video/')===0;
+      return '<li class="flex items-center gap-2.5 rounded-xl bg-slate-50 px-3 py-2 ring-1 ring-slate-100">'
+        + '<span class="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-white text-brand-500 ring-1 ring-slate-100">'+(isVid?svgVideo('h-4 w-4'):svgImage('h-4 w-4'))+'</span>'
+        + '<span class="min-w-0 flex-1"><span class="block truncate text-xs font-medium text-slate-700">'+esc(f.name)+'</span>'
+        + '<span class="block text-[11px] text-slate-400">'+humanSize(f.size)+'</span></span>'
+        + '<button data-rm="'+i+'" class="grid h-7 w-7 place-items-center rounded-lg text-slate-400 hover:bg-slate-200">'+svgClose('h-4 w-4')+'</button></li>';
+    }).join('');
+    Array.prototype.forEach.call(list.querySelectorAll('[data-rm]'), function (el) {
+      el.onclick = function(){ files.splice(parseInt(el.getAttribute('data-rm'),10),1); refresh(); };
+    });
+    go.disabled = files.length === 0;
+  }
+  function add(fl) {
+    Array.prototype.forEach.call(fl, function (f) {
+      if ((f.type.indexOf('image/')===0 || f.type.indexOf('video/')===0)
+          && !files.some(function(x){return x.name===f.name && x.size===f.size;})) files.push(f);
+    });
+    refresh();
+  }
+
+  drop.onclick = function(){ input.click(); };
+  input.onchange = function(){ add(input.files); input.value=''; };
+  drop.ondragover = function(e){ e.preventDefault(); drop.classList.add('bg-brand-50'); };
+  drop.ondragleave = function(){ drop.classList.remove('bg-brand-50'); };
+  drop.ondrop = function(e){ e.preventDefault(); drop.classList.remove('bg-brand-50'); add(e.dataTransfer.files); };
+  m.body.querySelector('#up-cancel').onclick = m.close;
+
+  go.onclick = function () {
+    if (!files.length) return;
+    var prog = m.body.querySelector('#up-progress');
+    var bar = m.body.querySelector('#up-bar');
+    var pct = m.body.querySelector('#up-pct');
+    var statusEl = m.body.querySelector('#up-status');
+    var errEl = m.body.querySelector('#up-error');
+    prog.className = 'space-y-2 rounded-2xl bg-brand-50 p-4';
+    go.disabled = true; m.body.querySelector('#up-cancel').disabled = true; m.closeBtn.style.display = 'none';
+    drop.style.display = 'none';
+
+    // Build a flat list of chunk tasks across all files for an overall progress bar
+    uploadAll(files, currentFolderId(), function (p) {
+      bar.style.width = Math.max(p,4) + '%';
+      pct.textContent = p + '%';
+      if (p >= 100) statusEl.innerHTML = svgSpin('h-4 w-4') + 'Finishing up on Drive\u2026';
+    }).then(function (res) {
+      m.body.querySelector('#up-root').innerHTML =
+        '<div class="flex flex-col items-center gap-3 py-6 text-center fade-in">'
+        + '<span class="grid h-16 w-16 place-items-center rounded-full bg-emerald-100 text-emerald-600"><svg viewBox="0 0 24 24" class="h-8 w-8" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 13l4 4L19 7"/></svg></span>'
+        + '<div><p class="text-base font-bold text-slate-900">Upload complete</p>'
+        + '<p class="mt-1 text-sm text-slate-500">'+res.ok+' file'+(res.ok!==1?'s':'')+' added'+(res.failed?(', '+res.failed+' failed'):'')+'.</p></div></div>';
+      setTimeout(function(){ m.close(); loadFolder(); }, 1200);
+    }).catch(function (err) {
+      errEl.textContent = err.message; errEl.className = 'rounded-xl bg-rose-50 px-3.5 py-2.5 text-sm font-medium text-rose-700';
+      go.disabled = false; m.body.querySelector('#up-cancel').disabled = false; m.closeBtn.style.display = '';
+      drop.style.display = '';
+    });
+  };
+}
+
+// Read a Blob slice as base64 (no data: prefix)
+function sliceToBase64(blob) {
+  return new Promise(function (resolve, reject) {
+    var r = new FileReader();
+    r.onload = function () { resolve(r.result.split(',')[1] || ''); };
+    r.onerror = function () { reject(new Error('Could not read file')); };
+    r.readAsDataURL(blob);
+  });
+}
+
+// Upload all files sequentially, reporting overall progress 0..100
+function uploadAll(files, parentId, onProgress) {
+  // total chunks across all files
+  var totals = files.map(function (f) { return Math.max(1, Math.ceil(f.size / CHUNK_SIZE)); });
+  var grandTotal = totals.reduce(function (a, b) { return a + b; }, 0) + files.length; // +1 finish step each
+  var done = 0;
+  var ok = 0, failed = 0;
+
+  function step() { done++; onProgress(Math.min(99, Math.round(done / grandTotal * 100))); }
+
+  var chain = Promise.resolve();
+  files.forEach(function (file, fi) {
+    chain = chain.then(function () {
+      return gs('apiUploadStart', State.token).then(function (s) {
+        var uploadId = s.uploadId;
+        var nChunks = totals[fi];
+        var inner = Promise.resolve();
+        for (var c = 0; c < nChunks; c++) {
+          (function (ci) {
+            inner = inner.then(function () {
+              var slice = file.slice(ci * CHUNK_SIZE, (ci + 1) * CHUNK_SIZE);
+              return sliceToBase64(slice).then(function (b64) {
+                return gs('apiUploadChunk', State.token, uploadId, ci, b64).then(step);
+              });
+            });
+          })(c);
+        }
+        return inner.then(function () {
+          return gs('apiUploadFinish', State.token, uploadId, parentId, file.name, file.type, nChunks)
+            .then(function () { ok++; step(); })
+            .catch(function () { failed++; step(); });
+        });
+      }).catch(function () { failed++; });
+    });
+  });
+
+  return chain.then(function () { onProgress(100); return { ok: ok, failed: failed }; });
+}
+
+// ============================================================
+// Admin view
+// ============================================================
+function renderAdmin() {
+  document.getElementById('main').innerHTML =
+    '<div class="mb-5 flex items-center justify-between">'
+      + '<div class="flex items-center gap-3"><span class="grid h-10 w-10 place-items-center rounded-xl bg-brand-50 text-brand-600">'+svgUsers('h-5 w-5')+'</span>'
+      + '<div><h1 class="text-lg font-extrabold text-slate-900">User management</h1><p class="text-xs text-slate-500">Control who can access and upload to the gallery</p></div></div>'
+      + '<button id="adm-add" class="btn btn-primary">'+svgPlus('h-4 w-4')+'<span class="hidden sm:inline">Add user</span></button>'
+    + '</div>'
+    + '<div class="mb-4 flex flex-wrap items-center gap-3 rounded-2xl bg-amber-50 px-4 py-3 text-xs text-amber-800 ring-1 ring-amber-100">'
+      + '<span class="font-semibold">Existing Drive media not showing?</span>'
+      + '<button id="adm-publish" class="btn btn-ghost" style="padding:.35rem .7rem;">Make existing media viewable</button>'
+      + '<span id="adm-publish-msg"></span>'
+    + '</div>'
+    + '<div id="adm-body" class="overflow-hidden rounded-2xl bg-white shadow-sm ring-1 ring-slate-100"></div>';
+  document.getElementById('adm-add').onclick = openCreateUser;
+  document.getElementById('adm-publish').onclick = function () {
+    var btn = this, msg = document.getElementById('adm-publish-msg');
+    btn.disabled = true; btn.innerHTML = svgSpin('h-4 w-4')+'Working\u2026';
+    gs('apiPublishMedia', State.token).then(function (r) {
+      msg.textContent = 'Shared '+r.shared+' file(s).'; btn.disabled = false; btn.textContent = 'Make existing media viewable';
+    }).catch(function (e) { msg.textContent = e.message; btn.disabled = false; btn.textContent = 'Make existing media viewable'; });
+  };
+}
+
+function loadUsers() {
+  var body = document.getElementById('adm-body');
+  body.innerHTML = '<div class="flex items-center justify-center gap-2 py-16 text-slate-400">'+svgSpin('h-5 w-5')+'Loading users\u2026</div>';
+  gs('apiListUsers', State.token).then(function (res) { renderUsers(res.users); })
+    .catch(function (err) { body.innerHTML = '<div class="p-4 text-sm text-rose-700">'+esc(err.message)+'</div>'; });
+}
+
+function renderUsers(users) {
+  var body = document.getElementById('adm-body');
+  var header = '<div class="hidden grid-cols-12 gap-3 bg-slate-50 px-4 py-2.5 text-[11px] font-bold uppercase tracking-wider text-slate-400 sm:grid">'
+    + '<div class="col-span-5">User</div><div class="col-span-2">Role</div><div class="col-span-2">Status</div><div class="col-span-3 text-right">Actions</div></div>';
+  var rows = users.map(function (u) {
+    var me = u.id === State.user.id;
+    return '<div class="grid grid-cols-1 gap-3 px-4 py-3.5 sm:grid-cols-12 sm:items-center">'
+      + '<div class="flex items-center gap-3 sm:col-span-5"><span class="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-brand-600 text-sm font-bold text-white">'+esc(u.name.slice(0,1).toUpperCase())+'</span>'
+      + '<div class="min-w-0"><p class="truncate text-sm font-semibold text-slate-800">'+esc(u.name)+(me?' <span class="text-xs font-normal text-slate-400">(you)</span>':'')+'</p>'
+      + '<p class="truncate text-xs text-slate-400">'+esc(u.email)+'</p></div></div>'
+      + '<div class="sm:col-span-2"><button data-role="'+u.id+'" '+(me?'disabled':'')+' class="rounded-lg px-2.5 py-1 text-xs font-bold '+(u.role==='admin'?'bg-saffron/20 text-amber-700':'bg-slate-100 text-slate-600')+' '+(me?'opacity-50':'')+'">'+u.role+'</button></div>'
+      + '<div class="sm:col-span-2"><button data-active="'+u.id+'" '+(me?'disabled':'')+' class="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-bold '+(u.active?'bg-emerald-50 text-emerald-700':'bg-rose-50 text-rose-700')+' '+(me?'opacity-50':'')+'"><span class="h-1.5 w-1.5 rounded-full '+(u.active?'bg-emerald-500':'bg-rose-500')+'"></span>'+(u.active?'Active':'Disabled')+'</button></div>'
+      + '<div class="flex items-center gap-2 sm:col-span-3 sm:justify-end"><button data-pw="'+u.id+'" class="btn btn-ghost" style="padding:.35rem .6rem;font-size:.75rem;">Reset password</button>'
+      + (me?'':'<button data-del="'+u.id+'" class="grid h-8 w-8 place-items-center rounded-lg text-rose-500 hover:bg-rose-50">'+svgTrash('h-4 w-4')+'</button>')+'</div></div>';
+  }).join('<div class="border-t border-slate-100"></div>');
+  body.innerHTML = header + rows;
+
+  function find(id){ return users.filter(function(u){return u.id===id;})[0]; }
+  Array.prototype.forEach.call(body.querySelectorAll('[data-role]'), function (el) {
+    el.onclick = function(){ var u=find(el.getAttribute('data-role')); gs('apiUpdateUser',State.token,u.id,{role:u.role==='admin'?'user':'admin'}).then(loadUsers).catch(function(e){alert(e.message);}); };
+  });
+  Array.prototype.forEach.call(body.querySelectorAll('[data-active]'), function (el) {
+    el.onclick = function(){ var u=find(el.getAttribute('data-active')); gs('apiUpdateUser',State.token,u.id,{active:!u.active}).then(loadUsers).catch(function(e){alert(e.message);}); };
+  });
+  Array.prototype.forEach.call(body.querySelectorAll('[data-del]'), function (el) {
+    el.onclick = function(){ var u=find(el.getAttribute('data-del')); if(!confirm('Delete user "'+u.name+'"?')) return; gs('apiDeleteUser',State.token,u.id).then(loadUsers).catch(function(e){alert(e.message);}); };
+  });
+  Array.prototype.forEach.call(body.querySelectorAll('[data-pw]'), function (el) {
+    el.onclick = function(){ openResetPassword(find(el.getAttribute('data-pw'))); };
+  });
+}
+
+function openCreateUser() {
+  var m = openModal('Add user', 'Create a new account',
+    '<form id="cu-form" class="space-y-3.5">'
+    + '<div><label class="mb-1 block text-xs font-semibold text-slate-600">Full name</label><input id="cu-name" class="input" required></div>'
+    + '<div><label class="mb-1 block text-xs font-semibold text-slate-600">Email</label><input id="cu-email" type="email" class="input" required></div>'
+    + '<div><label class="mb-1 block text-xs font-semibold text-slate-600">Password</label><input id="cu-pass" type="text" class="input" required></div>'
+    + '<div><label class="mb-1 block text-xs font-semibold text-slate-600">Role</label><select id="cu-role" class="input"><option value="user">User</option><option value="admin">Admin</option></select></div>'
+    + '<div id="cu-error" class="hidden rounded-xl bg-rose-50 px-3.5 py-2.5 text-sm font-medium text-rose-700"></div>'
+    + '<div class="flex justify-end gap-2"><button type="button" id="cu-cancel" class="btn btn-ghost">Cancel</button><button type="submit" id="cu-submit" class="btn btn-primary">Create user</button></div></form>');
+  m.body.querySelector('#cu-cancel').onclick = m.close;
+  m.body.querySelector('#cu-form').onsubmit = function (e) {
+    e.preventDefault();
+    var btn = m.body.querySelector('#cu-submit'); btn.disabled=true; btn.innerHTML=svgSpin('h-4 w-4')+'Create user';
+    gs('apiCreateUser', State.token, {
+      name: m.body.querySelector('#cu-name').value,
+      email: m.body.querySelector('#cu-email').value,
+      password: m.body.querySelector('#cu-pass').value,
+      role: m.body.querySelector('#cu-role').value
+    }).then(function(){ m.close(); loadUsers(); })
+      .catch(function (err) { var e2=m.body.querySelector('#cu-error'); e2.textContent=err.message; e2.className='rounded-xl bg-rose-50 px-3.5 py-2.5 text-sm font-medium text-rose-700'; btn.disabled=false; btn.textContent='Create user'; });
+  };
+}
+
+function openResetPassword(user) {
+  var m = openModal('Reset password', user.email,
+    '<form id="rp-form" class="space-y-3.5">'
+    + '<div><label class="mb-1 block text-xs font-semibold text-slate-600">New password</label><input id="rp-pass" type="text" class="input" placeholder="At least 6 characters" required></div>'
+    + '<div id="rp-error" class="hidden rounded-xl bg-rose-50 px-3.5 py-2.5 text-sm font-medium text-rose-700"></div>'
+    + '<div class="flex justify-end gap-2"><button type="button" id="rp-cancel" class="btn btn-ghost">Cancel</button><button type="submit" id="rp-submit" class="btn btn-primary">Update password</button></div></form>');
+  m.body.querySelector('#rp-cancel').onclick = m.close;
+  m.body.querySelector('#rp-form').onsubmit = function (e) {
+    e.preventDefault();
+    var btn = m.body.querySelector('#rp-submit'); btn.disabled=true; btn.innerHTML=svgSpin('h-4 w-4')+'Update password';
+    gs('apiResetPassword', State.token, user.id, m.body.querySelector('#rp-pass').value)
+      .then(function(){ m.close(); })
+      .catch(function (err) { var e2=m.body.querySelector('#rp-error'); e2.textContent=err.message; e2.className='rounded-xl bg-rose-50 px-3.5 py-2.5 text-sm font-medium text-rose-700'; btn.disabled=false; btn.textContent='Update password'; });
+  };
+}
+</script>
+</body>
+</html>
