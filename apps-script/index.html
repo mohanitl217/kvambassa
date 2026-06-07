@@ -73,9 +73,6 @@ var LEVELS = ['occasion','year','sub-folder','folder'];
 function nextLevel() { return LEVELS[Math.min(State.trail.length, LEVELS.length - 1)]; }
 function currentFolderId() { return State.trail.length ? State.trail[State.trail.length - 1].id : 'root'; }
 
-function thumbUrl(id) { return 'https://drive.google.com/thumbnail?id=' + id + '&sz=w800'; }
-function previewUrl(id) { return 'https://drive.google.com/file/d/' + id + '/preview'; }
-function downloadUrl(id) { return 'https://drive.google.com/uc?export=download&id=' + id; }
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
   return { '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]; }); }
 function humanSize(b) { if(!b) return ''; var u=['B','KB','MB','GB'],i=0,n=b; while(n>=1024&&i<3){n/=1024;i++;} return n.toFixed(n<10&&i>0?1:0)+' '+u[i]; }
@@ -295,8 +292,8 @@ function renderBrowseBody() {
     State.data.media.forEach(function (m, i) {
       var isVid = (m.mimeType||'').indexOf('video/') === 0;
       html += '<div data-media="'+i+'" class="group relative cursor-pointer overflow-hidden rounded-2xl bg-slate-100 ring-1 ring-slate-200/60 transition hover:shadow-md" style="aspect-ratio:1/1;">'
-        + '<img src="'+thumbUrl(m.id)+'" loading="lazy" alt="'+esc(m.name)+'" class="h-full w-full object-cover transition duration-500 group-hover:scale-105" onerror="this.style.display=\'none\';this.nextElementSibling.style.display=\'flex\';">'
-        + '<div class="h-full w-full items-center justify-center text-slate-300" style="display:none;">'+(isVid?svgVideo('h-10 w-10'):svgImage('h-10 w-10'))+'</div>'
+        + '<img data-thumb="'+m.id+'" alt="'+esc(m.name)+'" class="h-full w-full object-cover opacity-0 transition duration-500 group-hover:scale-105">'
+        + '<div class="thumb-fallback h-full w-full items-center justify-center text-slate-300" style="display:flex;">'+(isVid?svgVideo('h-10 w-10'):svgImage('h-10 w-10'))+'</div>'
         + (isVid ? '<span class="absolute left-2 top-2 grid h-8 w-8 place-items-center rounded-full bg-black/55 text-white">'+svgPlay('h-4 w-4')+'</span>' : '')
         + (State.user.role==='admin' ? '<button data-del="'+i+'" class="absolute right-2 top-2 grid h-8 w-8 place-items-center rounded-full bg-white/85 text-rose-600 opacity-0 shadow-sm transition hover:bg-white group-hover:opacity-100">'+svgTrash('h-4 w-4')+'</button>' : '')
         + '<div class="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/60 to-transparent p-2.5 opacity-0 transition group-hover:opacity-100"><p class="truncate text-xs font-medium text-white">'+esc(m.name)+'</p></div>'
@@ -340,6 +337,35 @@ function renderBrowseBody() {
   });
   if (document.getElementById('empty-newfolder')) document.getElementById('empty-newfolder').onclick = openNewFolder;
   if (document.getElementById('empty-upload')) document.getElementById('empty-upload').onclick = openUpload;
+
+  if (State.data.media.length) loadThumbnails(body);
+}
+
+// Lazily load thumbnails through the script (works regardless of sharing/account)
+var thumbObserver = null;
+function loadThumbnails(scope) {
+  var imgs = scope.querySelectorAll('img[data-thumb]');
+  if (!('IntersectionObserver' in window)) {
+    Array.prototype.forEach.call(imgs, fetchThumb);
+    return;
+  }
+  if (thumbObserver) thumbObserver.disconnect();
+  thumbObserver = new IntersectionObserver(function (entries) {
+    entries.forEach(function (en) {
+      if (en.isIntersecting) { thumbObserver.unobserve(en.target); fetchThumb(en.target); }
+    });
+  }, { rootMargin: '250px' });
+  Array.prototype.forEach.call(imgs, function (img) { thumbObserver.observe(img); });
+}
+function fetchThumb(img) {
+  gs('apiThumb', State.token, img.getAttribute('data-thumb')).then(function (res) {
+    if (res && res.dataUrl) {
+      img.src = res.dataUrl;
+      img.style.opacity = '1';
+      var fb = img.parentElement.querySelector('.thumb-fallback');
+      if (fb) fb.style.display = 'none';
+    }
+  }).catch(function () { /* leave fallback icon */ });
 }
 
 function loadFolder() {
@@ -357,7 +383,7 @@ function loadFolder() {
 }
 
 // ============================================================
-// Lightbox viewer (Drive preview iframe -> plays video & shows images)
+// Lightbox viewer (media bytes streamed through the script)
 // ============================================================
 function openViewer(index) {
   var overlay = document.createElement('div');
@@ -365,22 +391,44 @@ function openViewer(index) {
 
   function render() {
     var m = State.data.media[index];
+    var isVid = (m.mimeType || '').indexOf('video/') === 0;
     overlay.innerHTML =
       '<div class="flex items-center gap-3 px-4 py-3 text-white">'
         + '<p class="min-w-0 flex-1 truncate text-sm font-medium">'+esc(m.name)+'</p>'
         + '<span class="hidden text-xs text-white/60 sm:block">'+(index+1)+' / '+State.data.media.length+'</span>'
-        + '<a href="'+downloadUrl(m.id)+'" target="_blank" class="grid h-10 w-10 place-items-center rounded-full bg-white/10 text-white hover:bg-white/20" title="Download">'+svgDownload('h-5 w-5')+'</a>'
+        + '<a id="v-download" href="#" download="'+esc(m.name)+'" class="grid h-10 w-10 place-items-center rounded-full bg-white/10 text-white hover:bg-white/20" title="Download" style="pointer-events:none;opacity:.5;">'+svgDownload('h-5 w-5')+'</a>'
         + '<button id="v-close" class="grid h-10 w-10 place-items-center rounded-full bg-white/10 text-white hover:bg-white/20">'+svgClose('h-5 w-5')+'</button>'
       + '</div>'
       + '<div class="relative flex flex-1 items-center justify-center overflow-hidden p-2 sm:p-6">'
         + (State.data.media.length>1 ? '<button id="v-prev" class="absolute left-2 z-10 grid h-11 w-11 place-items-center rounded-full bg-white/10 text-white hover:bg-white/20 sm:left-4">'+svgChevron('h-6 w-6 rotate-180')+'</button>' : '')
-        + '<iframe src="'+previewUrl(m.id)+'" class="h-full w-full max-w-4xl rounded-lg bg-black" allow="autoplay" frameborder="0"></iframe>'
+        + '<div id="v-holder" class="flex max-h-full max-w-full items-center justify-center">'+svgSpin('h-8 w-8 text-white')+'</div>'
         + (State.data.media.length>1 ? '<button id="v-next" class="absolute right-2 z-10 grid h-11 w-11 place-items-center rounded-full bg-white/10 text-white hover:bg-white/20 sm:right-4">'+svgChevron('h-6 w-6')+'</button>' : '')
       + '</div>';
+
     overlay.querySelector('#v-close').onclick = close;
     if (overlay.querySelector('#v-prev')) overlay.querySelector('#v-prev').onclick = function(){ index=(index-1+State.data.media.length)%State.data.media.length; render(); };
     if (overlay.querySelector('#v-next')) overlay.querySelector('#v-next').onclick = function(){ index=(index+1)%State.data.media.length; render(); };
+
+    var holder = overlay.querySelector('#v-holder');
+    var dl = overlay.querySelector('#v-download');
+    gs('apiMedia', State.token, m.id).then(function (res) {
+      if (res.tooLarge) {
+        holder.innerHTML = '<div class="max-w-sm px-6 text-center text-white/80">'
+          + '<p class="mb-3 text-sm">This file is too large to preview here ('+humanSize(res.size)+').</p>'
+          + '<a href="'+res.viewUrl+'" target="_blank" class="btn btn-primary">Open in Google Drive</a></div>';
+        return;
+      }
+      if (isVid) {
+        holder.innerHTML = '<video src="'+res.dataUrl+'" controls autoplay playsinline class="max-h-[82vh] max-w-full rounded-lg"></video>';
+      } else {
+        holder.innerHTML = '<img src="'+res.dataUrl+'" alt="'+esc(m.name)+'" class="max-h-[82vh] max-w-full rounded-lg object-contain">';
+      }
+      if (dl) { dl.href = res.dataUrl; dl.style.pointerEvents=''; dl.style.opacity=''; }
+    }).catch(function (err) {
+      holder.innerHTML = '<div class="px-6 text-center text-rose-300 text-sm">'+esc(err.message)+'</div>';
+    });
   }
+
   function close() { document.removeEventListener('keydown', onKey); overlay.remove(); }
   function onKey(e) {
     if (e.key==='Escape') close();
@@ -595,9 +643,10 @@ function renderAdmin() {
       + '<div><h1 class="text-lg font-extrabold text-slate-900">User management</h1><p class="text-xs text-slate-500">Control who can access and upload to the gallery</p></div></div>'
       + '<button id="adm-add" class="btn btn-primary">'+svgPlus('h-4 w-4')+'<span class="hidden sm:inline">Add user</span></button>'
     + '</div>'
-    + '<div class="mb-4 flex flex-wrap items-center gap-3 rounded-2xl bg-amber-50 px-4 py-3 text-xs text-amber-800 ring-1 ring-amber-100">'
-      + '<span class="font-semibold">Existing Drive media not showing?</span>'
-      + '<button id="adm-publish" class="btn btn-ghost" style="padding:.35rem .7rem;">Make existing media viewable</button>'
+    + '<div class="mb-4 flex flex-wrap items-center gap-3 rounded-2xl bg-slate-50 px-4 py-3 text-xs text-slate-600 ring-1 ring-slate-100">'
+      + '<span class="font-semibold text-slate-700">Media loads automatically.</span>'
+      + '<span>Optionally make files link-shareable for direct Drive links:</span>'
+      + '<button id="adm-publish" class="btn btn-ghost" style="padding:.35rem .7rem;">Share existing media</button>'
       + '<span id="adm-publish-msg"></span>'
     + '</div>'
     + '<div id="adm-body" class="overflow-hidden rounded-2xl bg-white shadow-sm ring-1 ring-slate-100"></div>';
@@ -606,8 +655,8 @@ function renderAdmin() {
     var btn = this, msg = document.getElementById('adm-publish-msg');
     btn.disabled = true; btn.innerHTML = svgSpin('h-4 w-4')+'Working\u2026';
     gs('apiPublishMedia', State.token).then(function (r) {
-      msg.textContent = 'Shared '+r.shared+' file(s).'; btn.disabled = false; btn.textContent = 'Make existing media viewable';
-    }).catch(function (e) { msg.textContent = e.message; btn.disabled = false; btn.textContent = 'Make existing media viewable'; });
+      msg.textContent = 'Shared '+r.shared+' file(s).'; btn.disabled = false; btn.textContent = 'Share existing media';
+    }).catch(function (e) { msg.textContent = e.message; btn.disabled = false; btn.textContent = 'Share existing media'; });
   };
 }
 

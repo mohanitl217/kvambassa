@@ -38,20 +38,18 @@ Default admin (created automatically on first use):
 Sign in, open **Admin**, and immediately reset the password (or create your own
 admin and delete the default one).
 
-## Showing media that is already in Drive
+## Showing media
 
-Thumbnails and the in-app player load media through Google's URLs, which need the
-files to be link-viewable. New uploads are shared automatically. For media that
-was **already** in the Drive folder, open **Admin → "Make existing media viewable"**
-once (it shares photos/videos under the root within a ~5-minute budget; re-run for
-very large libraries).
+Photos and videos are streamed **through the script** (which has owner access),
+so everything displays automatically — no file sharing required, and it works even
+when you have several Google accounts signed in. This also keeps your media private.
+
+Optionally, in **Admin → "Share existing media"** you can make files
+link-shareable if you want direct Google Drive links to work outside the app.
 
 ## Notes & limits
-- The app login gates access; the underlying files are shared as
-  *anyone-with-the-link* (URLs are not guessable). Fine for a school gallery; if you
-  need stricter privacy, tell me and I can switch to streaming bytes through the
-  script instead.
-- Uploads are chunked for a real progress bar. Very large videos (hundreds of MB+)
-  can still hit Apps Script limits — for those, add the file to the Drive folder
-  directly and it will appear in the gallery.
+- Media is private by default (served via the script, not public URLs).
+- Uploads are chunked for a real progress bar. Very large videos (roughly 45 MB+)
+  aren't inlined in the viewer — they show an "Open in Google Drive" button instead.
+  For huge files, add them to the Drive folder directly; they still appear in the gallery.
 - Users are stored in the script's Properties; no spreadsheet or database needed.

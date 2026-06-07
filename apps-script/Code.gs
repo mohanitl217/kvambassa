@@ -208,6 +208,43 @@ function apiCreateFolder(token, name, parentId) {
 }
 
 // ============================================================
+// Media bytes served through the script (no public sharing needed,
+// and immune to the multi-account /u/0 vs /u/4 problem).
+// ============================================================
+function dataUrl_(blob) {
+  return 'data:' + blob.getContentType() + ';base64,' + Utilities.base64Encode(blob.getBytes());
+}
+
+// Small thumbnail for grid cells (works for images AND videos).
+function apiThumb(token, fileId) {
+  verifyToken_(token);
+  var file = DriveApp.getFileById(fileId);
+  var blob = null;
+  try { blob = file.getThumbnail(); } catch (e) { blob = null; }
+  if (!blob) {
+    var mt = file.getMimeType() || '';
+    if (mt.indexOf('image/') === 0 && file.getSize() < 3000000) {
+      try { blob = file.getBlob(); } catch (e2) { blob = null; }
+    }
+  }
+  return { dataUrl: blob ? dataUrl_(blob) : null };
+}
+
+// Full media for the lightbox. Large files return a flag instead of bytes.
+function apiMedia(token, fileId) {
+  verifyToken_(token);
+  var file = DriveApp.getFileById(fileId);
+  var mt = file.getMimeType() || '';
+  var size = file.getSize();
+  var limit = mt.indexOf('video/') === 0 ? 45000000 : 25000000; // ~45MB video / ~25MB image
+  if (size > limit) {
+    return { tooLarge: true, mimeType: mt, size: size,
+             viewUrl: 'https://drive.google.com/file/d/' + fileId + '/view' };
+  }
+  return { dataUrl: dataUrl_(file.getBlob()), mimeType: mt, size: size, name: file.getName() };
+}
+
+// ============================================================
 // Chunked upload (gives the UI a real progress bar)
 //   chunk raw size MUST be divisible by 3 for all but the last chunk
 //   so base64 strings concatenate cleanly before a single decode.
